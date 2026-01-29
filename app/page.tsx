@@ -30,7 +30,7 @@ export default function Home() {
   const isMyTurn = activePlayer === playerName
   const isHost = players[0] === playerName
 
-  // Create room
+  // Create room in Supabase
   const handleCreateRoom = async (name: string) => {
     if (!name.trim()) {
       setError('Veuillez entrer votre nom!')
@@ -40,19 +40,30 @@ export default function Home() {
     setIsLoading(true)
     try {
       const code = Math.floor(1000 + Math.random() * 9000).toString()
+      
+      // Create room in Supabase
+      const { data, error: createError } = await supabase
+        .from('rooms')
+        .insert({
+          code,
+          created_by: name,
+          players: [name],
+          current_turn_index: 0,
+          is_active: true,
+        })
+        .select()
+        .single()
+
+      if (createError) throw createError
+
       setPlayerName(name)
       setRoomCode(code)
       setPlayers([name])
       setScreen('game')
-
-      // Save to Supabase for persistence (optional)
-      // await supabase.from('rooms').insert({
-      //   code,
-      //   players: [name],
-      //   current_turn_index: 0,
-      // })
-
       showToast('Salon créé! Partagez le code avec vos amis.')
+      
+      // Start listening to room changes
+      subscribeToRoom(code)
     } catch (err) {
       setError('Erreur lors de la création du salon.')
       console.error(err)
@@ -61,7 +72,7 @@ export default function Home() {
     }
   }
 
-  // Join room
+  // Join room in Supabase
   const handleJoinRoom = async (name: string, code: string) => {
     if (!name.trim()) {
       setError('Veuillez entrer votre nom!')
@@ -74,11 +85,44 @@ export default function Home() {
 
     setIsLoading(true)
     try {
+      // Fetch room from Supabase
+      const { data: room, error: fetchError } = await supabase
+        .from('rooms')
+        .select('*')
+        .eq('code', code)
+        .single()
+
+      if (fetchError || !room) {
+        setError('Salon non trouvé. Vérifiez le code.')
+        return
+      }
+
+      const currentPlayers = room.players || []
+      
+      // Check if player name already exists
+      if (currentPlayers.includes(name)) {
+        setError('Ce nom est déjà utilisé dans ce salon!')
+        return
+      }
+
+      // Add player to room
+      const updatedPlayers = [...currentPlayers, name]
+      const { error: updateError } = await supabase
+        .from('rooms')
+        .update({ players: updatedPlayers })
+        .eq('code', code)
+
+      if (updateError) throw updateError
+
       setPlayerName(name)
       setRoomCode(code)
-      setPlayers((prev) => [...prev, name])
+      setPlayers(updatedPlayers)
+      setCurrentTurnIndex(room.current_turn_index || 0)
       setScreen('game')
       showToast(`Bienvenue ${name}!`)
+      
+      // Start listening to room changes
+      subscribeToRoom(code)
     } catch (err) {
       setError('Erreur lors de la connexion au salon.')
       console.error(err)
@@ -87,8 +131,45 @@ export default function Home() {
     }
   }
 
+  // Subscribe to room changes in real-time
+  const subscribeToRoom = (code: string) => {
+    const subscription = supabase
+      .channel(`room-${code}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'rooms',
+          filter: `code=eq.${code}`,
+        },
+        (payload) => {
+          const updated = payload.new as any
+          if (updated) {
+            setPlayers(updated.players || [])
+            setCurrentTurnIndex(updated.current_turn_index || 0)
+            setVotedSubs(updated.voted_subs || {})
+            setActiveSubReply(updated.active_sub_reply ?? -1)
+            if (updated.current_card) {
+              setCurrentCard(updated.current_card)
+            }
+          }
+        }
+      )
+      .subscribe()
+
+    return subscription
+  }
+
+  // Call subscribeToRoom on mount if room code exists
+  useEffect(() => {
+    if (roomCode && screen === 'game') {
+      subscribeToRoom(roomCode)
+    }
+  }, [])
+
   // Draw new card
-  const handleDrawCard = () => {
+  const handleDrawCard = async () => {
     const unseen = allQuestions.filter((q) => !seenQuestions.has(q.q))
     const pool = unseen.length > 0 ? unseen : allQuestions
     const newCard = pool[Math.floor(Math.random() * pool.length)]
@@ -97,30 +178,89 @@ export default function Home() {
     setCurrentCard({ ...newCard, isNew: true })
     setVotedSubs({})
     setActiveSubReply(-1)
+
+    // Update in Supabase
+    try {
+      await supabase
+        .from('rooms')
+        .update({
+          current_card: { ...newCard, isNew: true },
+          voted_subs: {},
+          active_sub_reply: -1,
+        })
+        .eq('code', roomCode)
+    } catch (err) {
+      console.error('Error updating card:', err)
+    }
+
     showToast('Nouvelle carte tirée!')
   }
 
   // Vote for sub-question
-  const handleVoteSub = (index: number) => {
+  const handleVoteSub = async (index: number) => {
     setVotedSubs((prev) => ({
       ...prev,
       [playerName]: index,
     }))
+
+    // Update in Supabase
+    try {
+      const { data: room } = await supabase
+        .from('rooms')
+        .select('voted_subs')
+        .eq('code', roomCode)
+        .single()
+
+      const updated = { ...(room?.voted_subs || {}), [playerName]: index }
+      await supabase
+        .from('rooms')
+        .update({ voted_subs: updated })
+        .eq('code', roomCode)
+    } catch (err) {
+      console.error('Error recording vote:', err)
+    }
+
     showToast('Vote enregistré!')
   }
 
   // Select reply
-  const handleSelectReply = (index: number) => {
+  const handleSelectReply = async (index: number) => {
     setActiveSubReply(index)
+
+    // Update in Supabase
+    try {
+      await supabase
+        .from('rooms')
+        .update({ active_sub_reply: index })
+        .eq('code', roomCode)
+    } catch (err) {
+      console.error('Error selecting reply:', err)
+    }
+
     showToast('Réponse sélectionnée!')
   }
 
   // Next player
-  const handleNextPlayer = () => {
+  const handleNextPlayer = async () => {
     const nextIdx = (currentTurnIndex + 1) % players.length
     setCurrentTurnIndex(nextIdx)
     setVotedSubs({})
     setActiveSubReply(-1)
+
+    // Update in Supabase
+    try {
+      await supabase
+        .from('rooms')
+        .update({
+          current_turn_index: nextIdx,
+          voted_subs: {},
+          active_sub_reply: -1,
+        })
+        .eq('code', roomCode)
+    } catch (err) {
+      console.error('Error updating turn:', err)
+    }
+
     showToast(`À ${players[nextIdx]} de jouer!`)
   }
 
