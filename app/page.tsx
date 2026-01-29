@@ -54,7 +54,14 @@ export default function Home() {
         .select()
         .single()
 
-      if (createError) throw createError
+      if (createError) {
+        console.error('Supabase create room error:', createError)
+        setError('Erreur lors de la création du salon (Supabase).')
+        setIsLoading(false)
+        return
+      }
+
+      console.log('Room created in Supabase:', data)
 
       setPlayerName(name)
       setRoomCode(code)
@@ -93,7 +100,9 @@ export default function Home() {
         .single()
 
       if (fetchError || !room) {
+        console.error('Supabase fetch room error:', fetchError)
         setError('Salon non trouvé. Vérifiez le code.')
+        setIsLoading(false)
         return
       }
 
@@ -112,7 +121,12 @@ export default function Home() {
         .update({ players: updatedPlayers })
         .eq('code', code)
 
-      if (updateError) throw updateError
+      if (updateError) {
+        console.error('Supabase update room players error:', updateError)
+        setError('Impossible d\'ajouter le joueur au salon.')
+        setIsLoading(false)
+        return
+      }
 
       setPlayerName(name)
       setRoomCode(code)
@@ -144,8 +158,10 @@ export default function Home() {
           filter: `code=eq.${code}`,
         },
         (payload) => {
+          console.log('Realtime payload for room', code, payload)
           const updated = payload.new as any
           if (updated) {
+            console.log('Applying updated room state:', updated)
             setPlayers(updated.players || [])
             setCurrentTurnIndex(updated.current_turn_index || 0)
             setVotedSubs(updated.voted_subs || {})
@@ -164,9 +180,11 @@ export default function Home() {
   // Call subscribeToRoom on mount if room code exists
   useEffect(() => {
     if (roomCode && screen === 'game') {
+      console.log('useEffect subscribing to room:', roomCode)
       subscribeToRoom(roomCode)
     }
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomCode, screen])
 
   // Draw new card
   const handleDrawCard = async () => {
